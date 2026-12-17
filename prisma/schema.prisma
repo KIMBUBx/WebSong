@@ -1,0 +1,103 @@
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+model SystemSetting {
+  key       String   @id
+  value     String
+  updatedAt DateTime @updatedAt
+}
+
+model VoucherRedemption {
+  id              String    @id @default(uuid())
+  requestId       String    @unique @map("request_id")
+  voucherHash     String    @map("voucher_hash")
+  voucherUrl      String    @map("voucher_url")
+  targetPhone     String    @map("target_phone")
+  status          String    // SUCCESS | FAILED | PENDING
+  code            String
+  amount          Float     @default(0)
+  currency        String    @default("THB")
+  ownerName       String?   @map("owner_name")
+  messageTh       String    @map("message_th")
+  messageEn       String    @map("message_en")
+  transportUsed   String    @default("unknown") @map("transport_used")
+  executionTimeMs Int       @default(0) @map("execution_time_ms")
+  source          String    @default("WEB") // WEB | API_V1
+  apiKeyId        String?   @map("api_key_id")
+  apiClient       ApiClient? @relation(fields: [apiKeyId], references: [id], onDelete: SetNull)
+  ipAddress       String?   @map("ip_address")
+  isMock          Boolean   @default(false) @map("is_mock")
+  rawResponse     String?   @map("raw_response")
+  redeemedAt      DateTime? @map("redeemed_at")
+  createdAt       DateTime  @default(now()) @map("created_at")
+
+  @@index([voucherHash])
+  @@index([targetPhone])
+  @@index([status, createdAt])
+  @@index([apiKeyId, createdAt])
+  @@index([createdAt])
+  @@map("voucher_redemptions")
+}
+
+model ApiClient {
+  id             String    @id @default(uuid())
+  name           String
+  apiKey         String    @unique @map("api_key")
+  apiKeyHash     String    @unique @map("api_key_hash")
+  targetPhone    String?   @map("target_phone")
+  webhookUrl     String?   @map("webhook_url")
+  webhookSecret  String?   @map("webhook_secret")
+  allowedIps     String    @default("[]") @map("allowed_ips")
+  rateLimitPerMin Int      @default(60) @map("rate_limit_per_min")
+  quotaLimit     Int?      @map("quota_limit") // null = unlimited
+  quotaUsed      Int       @default(0) @map("quota_used")
+  totalRequests  Int       @default(0) @map("total_requests")
+  isActive       Boolean   @default(true) @map("is_active")
+  expiresAt      DateTime? @map("expires_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+
+  redemptions VoucherRedemption[]
+
+  @@map("api_clients")
+}
+
+model IdempotencyKey {
+  id             String   @id @default(uuid())
+  key            String
+  apiKeyId       String   @map("api_key_id")
+  status         String   @default("PROCESSING") // PROCESSING | COMPLETED
+  responseStatus Int?     @map("response_status")
+  responseBody   String?  @map("response_body")
+  createdAt      DateTime @default(now()) @map("created_at")
+  expiresAt      DateTime @map("expires_at")
+
+  @@unique([apiKeyId, key])
+  @@index([expiresAt])
+  @@map("idempotency_keys")
+}
+
+model WebhookDelivery {
+  id             String    @id @default(uuid())
+  apiKeyId       String    @map("api_key_id")
+  eventType      String    @map("event_type")
+  targetUrl      String    @map("target_url")
+  payload        String
+  responseStatus Int?      @map("response_status")
+  responseBody   String?   @map("response_body")
+  attemptCount   Int       @default(0) @map("attempt_count")
+  nextRetryAt    DateTime? @map("next_retry_at")
+  status         String    @default("PENDING") // PENDING | SUCCESS | FAILED
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+
+  @@index([apiKeyId, createdAt])
+  @@index([status, nextRetryAt])
+  @@map("webhook_deliveries")
+}
