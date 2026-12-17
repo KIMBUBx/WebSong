@@ -15,8 +15,19 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
       data.name = body.name.trim();
     }
     if (body.targetPhone !== undefined) {
-      const clean = normalizeThaiMobile(String(body.targetPhone || ""));
-      data.targetPhone = clean.length === 10 ? clean : null;
+      const raw = String(body.targetPhone || "").trim();
+      if (!raw) {
+        data.targetPhone = null;
+      } else {
+        const clean = normalizeThaiMobile(raw);
+        if (clean.length !== 10) {
+          return NextResponse.json(
+            { success: false, error: "เบอร์รับซองต้องเป็นตัวเลข 10 หลัก (เช่น 0812345678)" },
+            { status: 400 }
+          );
+        }
+        data.targetPhone = clean;
+      }
     }
     if (body.webhookUrl !== undefined) {
       data.webhookUrl = String(body.webhookUrl || "").trim() || null;

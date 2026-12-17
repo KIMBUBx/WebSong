@@ -1,7 +1,11 @@
 import crypto from "crypto";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { extractTrueMoneyVoucherHash } from "@/lib/angpaoEngine";
+import {
+  extractTrueMoneyVoucherHash,
+  normalizeThaiMobile,
+  buildVoucherUrl,
+} from "@/lib/angpaoEngine";
 import {
   authorizeGatewayRequest,
   buildClientQuotaSnapshot,
@@ -39,7 +43,7 @@ export async function POST(req: Request) {
 
     const body = await req.json().catch(() => ({}));
     const rawVoucherInput = String(body.voucher_url ?? body.voucherUrl ?? "").trim();
-    const rawPhoneInput = body.phone_number ?? body.phoneNumber ?? body.phone ?? "";
+    const rawPhoneInput = String(body.phone_number ?? body.phoneNumber ?? body.phone ?? "").trim();
 
     const hash = extractTrueMoneyVoucherHash(rawVoucherInput) || rawVoucherInput;
     const isPing = Boolean(hash && String(hash).startsWith("TEST_PING_"));
@@ -51,10 +55,20 @@ export async function POST(req: Request) {
       return authCheck.response;
     }
     rateLimitHeaders = authCheck.rateLimitHeaders || {};
+    const clientIp = extractGatewayClientIp(req);
+
+    // Resolve recipient phone:
+    // - For a Client API Key: use explicit body phone_number OR client's linked targetPhone ONLY (do NOT fall back to global phone).
+    // - For Master Key / Demo Ping: allow fallback to global SystemSetting truemoney_phone.
+    let targetPhone = "";
+    if (authCheck.client) {
+      targetPhone = normalizeThaiMobile(rawPhoneInput) || normalizeThaiMobile(authCheck.client.targetPhone || "");
+    } else {
+      targetPhone = await resolveTargetPhone(rawPhoneInput, null);
+    }
 
     if (mockScenario) {
       const mockQuota = buildClientQuotaSnapshot(authCheck.client);
-      const targetPhone = await resolveTargetPhone(rawPhoneInput, authCheck.client?.targetPhone);
       const mockOut = buildMockAngpaoScenarioResponse({
         scenario: mockScenario,
         requestId,
@@ -82,28 +96,7 @@ export async function POST(req: Request) {
       );
     }
 
-    const targetPhone = await resolveTargetPhone(
-      typeof rawPhoneInput === "string" ? rawPhoneInput : "",
-      authCheck.client?.targetPhone
-    );
-
-    if (!isPing && (!targetPhone || targetPhone.length !== 10)) {
-      return NextResponse.json(
-        {
-          success: false,
-          request_id: requestId,
-          timestamp: new Date().toISOString(),
-          execution_time_ms: Date.now() - startTime,
-          error: {
-            code: "MISSING_TARGET_PHONE",
-            message_th: "ยังไม่ได้ตั้งค่าเบอร์รับซอง TrueMoney กรุณาระบุ phone_number หรือตั้งค่าเบอร์เริ่มต้นในระบบ",
-            message_en: "Target TrueMoney phone number is not configured.",
-          },
-        },
-        { status: 400, headers: rateLimitHeaders }
-      );
-    }
-
+    // Ping check for API testers
     if (isPing) {
       return NextResponse.json(
         {
@@ -114,17 +107,78 @@ export async function POST(req: Request) {
           data: {
             voucher_hash: hash,
             status: "SUCCESS",
-            message_th: "ทดสอบการเชื่อมต่อระบบ API รับซอง TrueMoney สำเร็จสมบูรณ์",
+            message_th: targetPhone
+              ? "ทดสอบการเชื่อมต่อระบบ API รับซอง TrueMoney สำเร็จสมบูรณ์"
+              : "เชื่อมต่อ API สำเร็จ (แต่ API Key นี้ยังไม่ได้เชื่อมเบอร์รับเงิน TrueMoney)",
             message_en: "TrueMoney voucher API ping test successful.",
             amount: 100.0,
             currency: "THB",
             owner_name_masked: "ผู้ทดสอบระบบ",
-            redeemed_to_phone: targetPhone || "0812345678",
+            phone_linked: Boolean(targetPhone && targetPhone.length === 10),
+            redeemed_to_phone: targetPhone || null,
             redeemed_at: new Date().toISOString(),
             verified_by: "TrueMoney Angpao Database Engine",
           },
         },
         { headers: rateLimitHeaders }
+      );
+    }
+
+    // Enforce linked phone check before contacting TrueMoney
+    if (!targetPhone || targetPhone.length !== 10 || !targetPhone.startsWith("0")) {
+      const errCode = targetPhone ? "INVALID_PHONE_NUMBER" : "PHONE_NOT_LINKED";
+      const errTh = targetPhone
+        ? "เบอร์โทรศัพท์สำหรับรับเงิน TrueMoney ไม่ถูกต้อง (ต้องเป็นตัวเลข 10 หลัก)"
+        : "API Key นี้ยังไม่ได้เชื่อมเบอร์รับเงิน TrueMoney กรุณาเชื่อมเบอร์กับ API ก่อนใช้งาน (ผ่านหน้าเว็บ หรือ PATCH /api/v1/account)";
+      const errEn = targetPhone
+        ? "Invalid recipient phone number. Must be a 10-digit Thai mobile number."
+        : "This API Key is not linked to a TrueMoney phone number yet. Bind a phone number via dashboard or PATCH /api/v1/account.";
+
+      const execMs = Math.max(5, Date.now() - startTime);
+      await prisma.voucherRedemption
+        .create({
+          data: {
+            requestId,
+            voucherHash: hash || rawVoucherInput.slice(0, 64),
+            voucherUrl: /^[a-zA-Z0-9_-]+$/.test(hash) ? buildVoucherUrl(hash) : rawVoucherInput,
+            targetPhone: targetPhone || "NOT_LINKED",
+            status: "FAILED",
+            code: errCode,
+            amount: 0,
+            messageTh: errTh,
+            messageEn: errEn,
+            transportUsed: "validation",
+            executionTimeMs: execMs,
+            source: "API_V1",
+            apiKeyId: authCheck.client?.id || null,
+            ipAddress: clientIp || null,
+            isMock: false,
+          },
+        })
+        .catch(() => {});
+
+      if (authCheck.client) {
+        await prisma.apiClient
+          .update({
+            where: { id: authCheck.client.id },
+            data: { totalRequests: { increment: 1 } },
+          })
+          .catch(() => {});
+      }
+
+      return NextResponse.json(
+        {
+          success: false,
+          request_id: requestId,
+          timestamp: new Date().toISOString(),
+          execution_time_ms: execMs,
+          error: {
+            code: errCode,
+            message_th: errTh,
+            message_en: errEn,
+          },
+        },
+        { status: 400, headers: rateLimitHeaders }
       );
     }
 
@@ -190,7 +244,6 @@ export async function POST(req: Request) {
       });
     };
 
-    const clientIp = extractGatewayClientIp(req);
     const { result: tmnResult, voucherHash, isInfraError } = await executeAndRecordRedemption({
       requestId,
       voucherInput: rawVoucherInput,

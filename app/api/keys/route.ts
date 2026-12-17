@@ -33,28 +33,30 @@ export async function GET() {
 export async function POST(req: Request) {
   try {
     const body = await req.json().catch(() => ({}));
-    const name = String(body.name || "").trim();
+    let name = String(body?.name || "").trim();
+
     if (!name) {
-      return NextResponse.json({ success: false, error: "กรุณาระบุชื่อโปรเจกต์หรือผู้ใช้งาน API Key" }, { status: 400 });
+      const existingCount = await prisma.apiClient.count();
+      name = `API Key #${existingCount + 1}`;
     }
 
-    const rawPhone = String(body.targetPhone || "").trim();
+    const rawPhone = String(body?.targetPhone || body?.phone_number || "").trim();
     const cleanPhone = rawPhone ? normalizeThaiMobile(rawPhone) : null;
     if (cleanPhone && cleanPhone.length !== 10) {
       return NextResponse.json({ success: false, error: "เบอร์รับซองประจำ Key ต้องเป็นตัวเลข 10 หลัก" }, { status: 400 });
     }
 
-    const webhookUrl = String(body.webhookUrl || "").trim() || null;
-    const webhookSecret = String(body.webhookSecret || "").trim() || null;
-    const rateLimitPerMin = Math.min(2000, Math.max(1, parseInt(String(body.rateLimitPerMin || "60"), 10) || 60));
+    const webhookUrl = String(body?.webhookUrl || body?.webhook_url || "").trim() || null;
+    const webhookSecret = String(body?.webhookSecret || body?.webhook_secret || "").trim() || null;
+    const rateLimitPerMin = Math.min(2000, Math.max(1, parseInt(String(body?.rateLimitPerMin || "60"), 10) || 60));
 
-    const quotaRaw = body.quotaLimit;
+    const quotaRaw = body?.quotaLimit;
     const quotaLimit =
       quotaRaw === null || quotaRaw === undefined || quotaRaw === "" || Number(quotaRaw) <= 0
         ? null
         : Math.floor(Number(quotaRaw));
 
-    const allowedIpsInput = String(body.allowedIps || "").trim();
+    const allowedIpsInput = String(body?.allowedIps || "").trim();
     const allowedIpsArr = allowedIpsInput
       ? allowedIpsInput
           .split(",")
