@@ -9,7 +9,9 @@
 
 import { execFile } from "child_process";
 import fs from "fs";
+import os from "os";
 import path from "path";
+import { ProxyAgent, fetch as undiciFetch } from "undici";
 import { prisma } from "./prisma";
 
 export interface TrueMoneyRedeemResult {
@@ -193,6 +195,25 @@ function runPythonRedeem(
   });
 }
 
+function buildChromeHeaders(referer: string, cookieHeader?: string): Record<string, string> {
+  return {
+    Accept: "application/json, text/plain, */*",
+    "Accept-Language": "th-TH,th;q=0.9,en-US;q=0.8,en;q=0.7",
+    "Content-Type": "application/json",
+    Origin: "https://gift.truemoney.com",
+    Referer: referer,
+    "Sec-Ch-Ua": '"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"',
+    "Sec-Ch-Ua-Mobile": "?0",
+    "Sec-Ch-Ua-Platform": '"Windows"',
+    "Sec-Fetch-Dest": "empty",
+    "Sec-Fetch-Mode": "cors",
+    "Sec-Fetch-Site": "same-origin",
+    "User-Agent":
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    ...(cookieHeader ? { Cookie: cookieHeader } : {}),
+  };
+}
+
 function runCurlRedeem(
   cleanHash: string,
   cleanPhone: string,
@@ -205,9 +226,30 @@ function runCurlRedeem(
   const postData = JSON.stringify({ mobile: cleanPhone, voucher_hash: cleanHash });
   const proxyUrl = (proxyOverride || process.env.TMN_UPSTREAM_PROXY || process.env.TMN_PROXY || "").trim();
   const transportName = useHttp11 ? "curl_http1_1" : "curl_http2";
+  const cookieJar = path.join(os.tmpdir(), `tmn_ck_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.txt`);
+
+  const warmArgs = [
+    "-sS",
+    "-L",
+    "-o",
+    process.platform === "win32" ? "NUL" : "/dev/null",
+    "-c",
+    cookieJar,
+    ...(proxyUrl ? ["-x", proxyUrl] : []),
+    ...(useHttp11 ? ["--http1.1"] : []),
+    "-H",
+    "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "-H",
+    "Accept-Language: th-TH,th;q=0.9,en;q=0.8",
+    "-H",
+    "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    referer,
+  ];
 
   const args = [
     "-sS",
+    "-b",
+    cookieJar,
     "-w",
     "\n__TMN_HTTP__:%{http_code}",
     ...(proxyUrl ? ["-x", proxyUrl] : []),
@@ -216,7 +258,7 @@ function runCurlRedeem(
     "POST",
     url,
     "-H",
-    "Accept: application/json",
+    "Accept: application/json, text/plain, */*",
     "-H",
     "Accept-Language: th-TH,th;q=0.9,en;q=0.8",
     "-H",
@@ -226,36 +268,57 @@ function runCurlRedeem(
     "-H",
     `Referer: ${referer}`,
     "-H",
+    'Sec-Ch-Ua: "Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"',
+    "-H",
+    "Sec-Ch-Ua-Mobile: ?0",
+    "-H",
+    'Sec-Ch-Ua-Platform: "Windows"',
+    "-H",
+    "Sec-Fetch-Dest: empty",
+    "-H",
+    "Sec-Fetch-Mode: cors",
+    "-H",
+    "Sec-Fetch-Site: same-origin",
+    "-H",
     "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
     "-d",
     postData,
   ];
 
   return new Promise((resolve) => {
-    execFile(curlBin, args, { timeout: 12000 }, (error, stdout, stderr) => {
-      const text = String(stdout || "");
-      const markerIdx = text.lastIndexOf("\n__TMN_HTTP__:");
-      const body = (markerIdx !== -1 ? text.slice(0, markerIdx) : text).trim();
-      const httpCode =
-        markerIdx !== -1 ? parseInt(text.slice(markerIdx + "\n__TMN_HTTP__:".length).trim(), 10) || 0 : 0;
-
-      if (!body) {
-        return resolve({
-          cloudflareBlocked: false,
-          errDetail: `${curlBin} (${(error as any)?.code || "EMPTY"}: ${stderr || error?.message || "no output"})`,
-        });
-      }
-
+    const cleanup = () => {
       try {
-        const parsed = parseTrueMoneyGatewayJson(body, cleanHash, cleanPhone, transportName);
-        return resolve({ result: parsed, cloudflareBlocked: false, errDetail: "" });
-      } catch {
-        const isCf = httpCode === 403 || /cloudflare|attention required|cf-ray|just a moment/i.test(body);
-        return resolve({
-          cloudflareBlocked: isCf,
-          errDetail: `${curlBin} HTTP ${httpCode}${isCf ? " Cloudflare 403" : " non-JSON"}`,
-        });
-      }
+        if (fs.existsSync(cookieJar)) fs.unlinkSync(cookieJar);
+      } catch {}
+    };
+
+    execFile(curlBin, warmArgs, { timeout: 6000 }, () => {
+      execFile(curlBin, args, { timeout: 12000 }, (error, stdout, stderr) => {
+        cleanup();
+        const text = String(stdout || "");
+        const markerIdx = text.lastIndexOf("\n__TMN_HTTP__:");
+        const body = (markerIdx !== -1 ? text.slice(0, markerIdx) : text).trim();
+        const httpCode =
+          markerIdx !== -1 ? parseInt(text.slice(markerIdx + "\n__TMN_HTTP__:".length).trim(), 10) || 0 : 0;
+
+        if (!body) {
+          return resolve({
+            cloudflareBlocked: false,
+            errDetail: `${curlBin} (${(error as any)?.code || "EMPTY"}: ${stderr || error?.message || "no output"})`,
+          });
+        }
+
+        try {
+          const parsed = parseTrueMoneyGatewayJson(body, cleanHash, cleanPhone, transportName);
+          return resolve({ result: parsed, cloudflareBlocked: false, errDetail: "" });
+        } catch {
+          const isCf = httpCode === 403 || /cloudflare|attention required|cf-ray|just a moment/i.test(body);
+          return resolve({
+            cloudflareBlocked: isCf,
+            errDetail: `${curlBin} HTTP ${httpCode}${isCf ? " Cloudflare 403" : " non-JSON"}`,
+          });
+        }
+      });
     });
   });
 }
@@ -381,25 +444,52 @@ export async function redeemTrueMoneyVoucher(
     if (curlH1.errDetail) diagnostics.push(curlH1.errDetail);
   }
 
-  // 4. Direct Node fetch fallback
+  // 4. Direct Node/Undici fetch fallback (with cookie warmup & optional HTTP/HTTPS ProxyAgent)
+  let proxyAgent: ProxyAgent | undefined;
   try {
-    const directRes = await fetch(`https://gift.truemoney.com/campaign/vouchers/${cleanHash}/redeem`, {
+    const canUseHttpProxy = /^https?:\/\//i.test(effectiveProxy);
+    proxyAgent = canUseHttpProxy ? new ProxyAgent(effectiveProxy) : undefined;
+    const warmUrl = buildVoucherUrl(cleanHash);
+    let cookieHeader = "";
+
+    try {
+      const warmRes = await undiciFetch(warmUrl, {
+        method: "GET",
+        headers: {
+          Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+          "Accept-Language": "th-TH,th;q=0.9,en;q=0.8",
+          "User-Agent":
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        },
+        ...(proxyAgent ? { dispatcher: proxyAgent } : {}),
+        signal: AbortSignal.timeout(6000),
+      });
+      const setCookies =
+        typeof (warmRes.headers as any).getSetCookie === "function"
+          ? ((warmRes.headers as any).getSetCookie() as string[])
+          : [];
+      cookieHeader = setCookies
+        .map((c) => c.split(";")[0]?.trim())
+        .filter(Boolean)
+        .join("; ");
+      await warmRes.body?.cancel().catch(() => {});
+    } catch {}
+
+    const directRes = await undiciFetch(`https://gift.truemoney.com/campaign/vouchers/${cleanHash}/redeem`, {
       method: "POST",
-      headers: {
-        Accept: "application/json",
-        "Accept-Language": "th-TH,th;q=0.9,en;q=0.8",
-        "Content-Type": "application/json",
-        Origin: "https://gift.truemoney.com",
-        Referer: buildVoucherUrl(cleanHash),
-        "User-Agent":
-          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-      },
+      headers: buildChromeHeaders(warmUrl, cookieHeader || undefined),
       body: JSON.stringify({ mobile: cleanPhone, voucher_hash: cleanHash }),
+      ...(proxyAgent ? { dispatcher: proxyAgent } : {}),
       signal: AbortSignal.timeout(10000),
     });
     const rawText = await directRes.text();
     try {
-      return parseTrueMoneyGatewayJson(rawText, cleanHash, cleanPhone, "node_fetch");
+      return parseTrueMoneyGatewayJson(
+        rawText,
+        cleanHash,
+        cleanPhone,
+        proxyAgent ? "node_fetch_proxy" : "node_fetch"
+      );
     } catch {
       const isCf = directRes.status === 403 || /cloudflare|attention required|cf-ray|just a moment/i.test(rawText);
       if (isCf) sawCloudflareBlock = true;
@@ -407,6 +497,10 @@ export async function redeemTrueMoneyVoucher(
     }
   } catch (fetchErr: any) {
     diagnostics.push(`fetch error: ${fetchErr?.message || "unknown"}`);
+  } finally {
+    if (proxyAgent) {
+      await proxyAgent.close().catch(() => {});
+    }
   }
 
   const diagSummary = diagnostics.join(" | ");
