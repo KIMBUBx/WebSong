@@ -30,7 +30,12 @@ function resolveDbUrl() {
 
 const schemaPath = path.join(process.cwd(), "prisma", "schema.prisma");
 const resolvedDbUrl = resolveDbUrl();
-const directPushUrl = (process.env.DIRECT_URL || process.env.POSTGRES_URL_NON_POOLING || resolvedDbUrl).trim();
+const directPushUrl = (
+  process.env.DIRECT_URL ||
+  process.env.DATABASE_URL_UNPOOLED ||
+  process.env.POSTGRES_URL_NON_POOLING ||
+  resolvedDbUrl
+).trim();
 const isPostgres = isPg(resolvedDbUrl);
 const isVercel = process.env.VERCEL === "1" || Boolean(process.env.VERCEL_ENV);
 
