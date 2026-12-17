@@ -1,12 +1,14 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { authorizeGatewayRequest } from "@/lib/apiAuth";
+import { ensureDatabaseReady } from "@/lib/ensureDb";
 
 export async function GET(req: Request) {
   const startTime = Date.now();
   const requestId = `logs_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
 
   try {
+    await ensureDatabaseReady();
     const authCheck = await authorizeGatewayRequest(req, requestId, startTime);
     if (!authCheck.authorized) {
       return authCheck.response;

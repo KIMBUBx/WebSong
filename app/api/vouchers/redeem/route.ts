@@ -4,12 +4,14 @@ import { extractTrueMoneyVoucherHash } from "@/lib/angpaoEngine";
 import { extractGatewayClientIp } from "@/lib/apiAuth";
 import { parseMockAngpaoScenarioHeader, buildMockAngpaoScenarioResponse } from "@/lib/mockAngpao";
 import { executeAndRecordRedemption, resolveTargetPhone } from "@/lib/voucherService";
+import { ensureDatabaseReady, formatDbErrorMessage } from "@/lib/ensureDb";
 
 export async function POST(req: Request) {
   const startTime = Date.now();
   const requestId = `web_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
 
   try {
+    await ensureDatabaseReady();
     const body = await req.json().catch(() => ({}));
     const rawVoucher = String(body.voucherUrl ?? body.voucher_url ?? body.code ?? "").trim();
     const rawPhone = String(body.phoneNumber ?? body.phone_number ?? body.phone ?? "").trim();
@@ -166,16 +168,17 @@ export async function POST(req: Request) {
     });
   } catch (err: any) {
     console.error("Web Voucher Redeem Error:", err);
+    const formatted = formatDbErrorMessage(err, "เกิดข้อผิดพลาดในการประมวลผลรับซอง");
     return NextResponse.json(
       {
         success: false,
         error: {
-          code: "INTERNAL_ERROR",
-          message_th: "เกิดข้อผิดพลาดในการประมวลผลรับซอง",
+          code: formatted.code,
+          message_th: formatted.message,
           message_en: err?.message || "Internal error",
         },
       },
-      { status: 500 }
+      { status: formatted.status }
     );
   }
 }

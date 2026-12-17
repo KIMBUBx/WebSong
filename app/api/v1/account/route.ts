@@ -2,12 +2,14 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { authorizeGatewayRequest, buildClientQuotaSnapshot, isSafePublicHttpUrl } from "@/lib/apiAuth";
 import { normalizeThaiMobile } from "@/lib/angpaoEngine";
+import { ensureDatabaseReady } from "@/lib/ensureDb";
 
 export async function GET(req: Request) {
   const startTime = Date.now();
   const requestId = `acct_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
 
   try {
+    await ensureDatabaseReady();
     const authCheck = await authorizeGatewayRequest(req, requestId, startTime);
     if (!authCheck.authorized) {
       return authCheck.response;
@@ -87,6 +89,7 @@ async function handleBindUpdate(req: Request) {
   const requestId = `acct_upd_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
 
   try {
+    await ensureDatabaseReady();
     const authCheck = await authorizeGatewayRequest(req, requestId, startTime);
     if (!authCheck.authorized) {
       return authCheck.response;

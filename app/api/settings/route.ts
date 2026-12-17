@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { normalizeThaiMobile } from "@/lib/angpaoEngine";
+import { ensureDatabaseReady, formatDbErrorMessage } from "@/lib/ensureDb";
 
 const SETTING_KEYS = [
   "truemoney_phone",
@@ -13,6 +14,7 @@ const SETTING_KEYS = [
 
 export async function GET() {
   try {
+    await ensureDatabaseReady();
     const rows = await prisma.systemSetting.findMany();
     const map: Record<string, string> = {};
     for (const r of rows) {
@@ -29,13 +31,15 @@ export async function GET() {
         prevent_duplicate_redeem: map.prevent_duplicate_redeem ?? "true",
       },
     });
-  } catch {
-    return NextResponse.json({ success: false, error: "ไม่สามารถโหลดการตั้งค่าได้" }, { status: 500 });
+  } catch (err) {
+    const formatted = formatDbErrorMessage(err, "ไม่สามารถโหลดการตั้งค่าได้");
+    return NextResponse.json({ success: false, code: formatted.code, error: formatted.message }, { status: formatted.status });
   }
 }
 
 export async function PUT(req: Request) {
   try {
+    await ensureDatabaseReady();
     const body = await req.json().catch(() => ({}));
 
     if (body.truemoney_phone !== undefined && String(body.truemoney_phone).trim() !== "") {
@@ -61,7 +65,8 @@ export async function PUT(req: Request) {
     }
 
     return NextResponse.json({ success: true });
-  } catch {
-    return NextResponse.json({ success: false, error: "บันทึกการตั้งค่าไม่สำเร็จ" }, { status: 500 });
+  } catch (err) {
+    const formatted = formatDbErrorMessage(err, "บันทึกการตั้งค่าไม่สำเร็จ");
+    return NextResponse.json({ success: false, code: formatted.code, error: formatted.message }, { status: formatted.status });
   }
 }

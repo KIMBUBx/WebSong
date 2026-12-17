@@ -1,8 +1,10 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { ensureDatabaseReady, formatDbErrorMessage } from "@/lib/ensureDb";
 
 export async function GET(req: Request) {
   try {
+    await ensureDatabaseReady();
     const url = new URL(req.url);
     const page = Math.max(1, parseInt(url.searchParams.get("page") || "1", 10) || 1);
     const limit = Math.min(100, Math.max(1, parseInt(url.searchParams.get("limit") || "20", 10) || 20));
@@ -107,6 +109,7 @@ export async function GET(req: Request) {
     });
   } catch (err) {
     console.error("GET /api/vouchers Error:", err);
-    return NextResponse.json({ success: false, error: "ไม่สามารถโหลดข้อมูลฐานข้อมูลซองได้" }, { status: 500 });
+    const formatted = formatDbErrorMessage(err, "ไม่สามารถโหลดข้อมูลฐานข้อมูลซองได้");
+    return NextResponse.json({ success: false, code: formatted.code, error: formatted.message }, { status: formatted.status });
   }
 }

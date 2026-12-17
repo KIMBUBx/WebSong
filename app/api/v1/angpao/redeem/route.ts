@@ -21,6 +21,7 @@ import {
 import { enqueueAndDispatchWebhook, processDueWebhookDeliveries } from "@/lib/webhookQueue";
 import { parseMockAngpaoScenarioHeader, buildMockAngpaoScenarioResponse } from "@/lib/mockAngpao";
 import { executeAndRecordRedemption, resolveTargetPhone } from "@/lib/voucherService";
+import { ensureDatabaseReady } from "@/lib/ensureDb";
 
 export async function POST(req: Request) {
   const startTime = Date.now();
@@ -29,6 +30,7 @@ export async function POST(req: Request) {
   let rateLimitHeaders: Record<string, string> = {};
 
   try {
+    await ensureDatabaseReady();
     processDueWebhookDeliveries(false).catch(() => {});
 
     const apiKeyHeader = (req.headers.get("authorization") || req.headers.get("x-api-key") || "")

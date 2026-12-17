@@ -11,6 +11,7 @@ import {
   CheckCircle2,
   Activity,
   Clock,
+  AlertTriangle,
 } from "lucide-react";
 import RedeemPanel from "./RedeemPanel";
 import VoucherDatabaseTable from "./VoucherDatabaseTable";
@@ -63,6 +64,7 @@ export default function DashboardClient() {
   const [clients, setClients] = useState<ApiClientRecord[]>([]);
   const [webhooks, setWebhooks] = useState<WebhookDeliveryRecord[]>([]);
   const [settings, setSettings] = useState<SystemSettingsState>(DEFAULT_SETTINGS);
+  const [dbWarning, setDbWarning] = useState<string | null>(null);
 
   const loadVouchers = useCallback(async () => {
     setLoadingVouchers(true);
@@ -118,6 +120,16 @@ export default function DashboardClient() {
   useEffect(() => {
     loadKeysAndWebhooks();
     loadSettings();
+    fetch("/api/health")
+      .then((r) => r.json())
+      .then((h) => {
+        if (!h.ok && h.error) {
+          setDbWarning(h.error);
+        } else {
+          setDbWarning(null);
+        }
+      })
+      .catch(() => {});
   }, [loadKeysAndWebhooks, loadSettings]);
 
   async function handleDeleteVoucher(id: string) {
@@ -175,6 +187,19 @@ export default function DashboardClient() {
       </header>
 
       <main className="mx-auto mt-6 max-w-7xl space-y-6 px-4 sm:px-6">
+        {dbWarning && (
+          <div className="flex items-start gap-3 rounded-2xl border border-rose-500/40 bg-rose-500/10 p-4 text-xs text-rose-100">
+            <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-rose-400" />
+            <div className="space-y-1">
+              <div className="font-semibold text-rose-300">ต้องเชื่อมต่อฐานข้อมูลก่อนใช้งานบน Vercel</div>
+              <div>{dbWarning}</div>
+              <div className="text-rose-200/80">
+                วิธีแก้ (1 นาที): เข้า Vercel Dashboard → โปรเจกต์ WebSong → แท็บ Storage → Create Database (เลือก Neon Postgres ฟรี) → Connect → Redeploy (กดสร้าง API Key และเก็บข้อมูลได้ถาวรโดยข้อมูลไม่หาย)
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* KPI Cards */}
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <div className="rounded-2xl border border-slate-800/90 bg-slate-900/70 p-5">
