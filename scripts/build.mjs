@@ -2,26 +2,36 @@ import fs from "fs";
 import path from "path";
 import { execSync } from "child_process";
 
+function isPg(url) {
+  const l = (url || "").toLowerCase();
+  return l.startsWith("postgres://") || l.startsWith("postgresql://");
+}
+
+function resolveDbUrl() {
+  const keys = [
+    "DATABASE_URL",
+    "POSTGRES_PRISMA_URL",
+    "POSTGRES_URL",
+    "POSTGRES_URL_NON_POOLING",
+    "NEON_DATABASE_URL",
+    "SUPABASE_DB_URL",
+  ];
+  for (const k of keys) {
+    const v = (process.env[k] || "").trim();
+    if (v) return v;
+  }
+  for (const [k, v] of Object.entries(process.env)) {
+    if (typeof v === "string" && isPg(v.trim()) && /(DATABASE_URL|POSTGRES.*URL)/i.test(k)) {
+      return v.trim();
+    }
+  }
+  return "";
+}
+
 const schemaPath = path.join(process.cwd(), "prisma", "schema.prisma");
-const resolvedDbUrl = (
-  process.env.DATABASE_URL ||
-  process.env.POSTGRES_PRISMA_URL ||
-  process.env.POSTGRES_URL ||
-  process.env.POSTGRES_URL_NON_POOLING ||
-  process.env.NEON_DATABASE_URL ||
-  process.env.SUPABASE_DB_URL ||
-  ""
-).trim();
-
-const directPushUrl = (
-  process.env.DIRECT_URL ||
-  process.env.POSTGRES_URL_NON_POOLING ||
-  resolvedDbUrl
-).trim();
-
-const isPostgres =
-  resolvedDbUrl.toLowerCase().startsWith("postgres://") ||
-  resolvedDbUrl.toLowerCase().startsWith("postgresql://");
+const resolvedDbUrl = resolveDbUrl();
+const directPushUrl = (process.env.DIRECT_URL || process.env.POSTGRES_URL_NON_POOLING || resolvedDbUrl).trim();
+const isPostgres = isPg(resolvedDbUrl);
 const isVercel = process.env.VERCEL === "1" || Boolean(process.env.VERCEL_ENV);
 
 const originalSchema = fs.readFileSync(schemaPath, "utf8");
